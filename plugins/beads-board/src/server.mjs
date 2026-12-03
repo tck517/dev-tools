@@ -42,7 +42,13 @@ function readPrefs() {
   } catch {
     // ignore corrupt prefs
   }
-  return { project: null, collapsed: ["deferred", "done"], view: "board" };
+  return {
+    project: null,
+    collapsed: ["deferred", "done"],
+    view: "board",
+    groupBy: "status",
+    trancheByProject: {},
+  };
 }
 
 function writePrefs(patch) {
@@ -96,6 +102,11 @@ function buildBoardResponse(args = {}) {
   }
 
   const snapshot = loadBoardSnapshot(project);
+  const savedTranche =
+    prefs.trancheByProject &&
+    typeof prefs.trancheByProject[project] === "string"
+      ? prefs.trancheByProject[project]
+      : null;
   const structuredContent = {
     ...snapshot,
     projects,
@@ -105,6 +116,8 @@ function buildBoardResponse(args = {}) {
       collapsed: Array.isArray(prefs.collapsed)
         ? prefs.collapsed
         : ["deferred", "done"],
+      groupBy: prefs.groupBy === "wave" ? "wave" : "status",
+      trancheId: savedTranche,
     },
   };
 
@@ -234,6 +247,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           project: { type: "string" },
           view: { type: "string", enum: ["board", "techtree"] },
           collapsed: { type: "array", items: { type: "string" } },
+          groupBy: { type: "string", enum: ["status", "wave"] },
+          trancheId: { type: "string" },
         },
       },
       _meta: { ui: { visibility: ["app"] } },
@@ -260,10 +275,20 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     };
   }
   if (name === "beads_board_save_prefs") {
+    const currentPrefs = readPrefs();
     const patch = {};
     if (typeof args.project === "string") patch.project = args.project;
     if (args.view === "board" || args.view === "techtree") patch.view = args.view;
     if (Array.isArray(args.collapsed)) patch.collapsed = args.collapsed;
+    if (args.groupBy === "status" || args.groupBy === "wave") {
+      patch.groupBy = args.groupBy;
+    }
+    if (typeof args.trancheId === "string" && typeof args.project === "string") {
+      patch.trancheByProject = {
+        ...(currentPrefs.trancheByProject || {}),
+        [resolve(args.project)]: args.trancheId,
+      };
+    }
     const saved = writePrefs(patch);
     return {
       content: [{ type: "text", text: "Preferences saved." }],

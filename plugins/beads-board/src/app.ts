@@ -30,6 +30,7 @@ type BeadSummary = {
   issueType: string;
   parent: string | null;
   assignee: string | null;
+  labels?: string[];
   effort: string | null;
   safety: string | null;
   verdict: string | null;
@@ -37,11 +38,46 @@ type BeadSummary = {
   prUrl: string | null;
   commits: string[];
   track: string | null;
+  campaign?: string | null;
   rework: boolean;
   humanOps: boolean;
   waits: string[];
   updatedAt: string | null;
   closedAt: string | null;
+};
+
+type IterationWave = {
+  key: string;
+  shortLabel: string;
+  label: string;
+  beadIds: string[];
+  total: number;
+  closed: number;
+  wip: number;
+  delivered: number;
+  open: number;
+  blocked: number;
+  deferred: number;
+};
+
+type IterationPlan = {
+  id: string;
+  title: string;
+  slug: string;
+  date: string;
+  epicId: string | null;
+  filePath: string;
+  fileUri: string;
+  beadIds: string[];
+  waves: IterationWave[];
+  total: number;
+  closed: number;
+  wip: number;
+  delivered: number;
+  open: number;
+  blocked: number;
+  deferred: number;
+  isComplete: boolean;
 };
 
 type BoardPayload = {
@@ -75,11 +111,14 @@ type BoardPayload = {
     criticalPath: string[];
     looseOpen: number;
   };
+  iterations?: IterationPlan[];
   projects?: { path: string; name: string; shortPath: string }[];
   prefs?: {
     view: "board" | "techtree";
     filter: string;
     collapsed: string[];
+    groupBy?: "status" | "wave";
+    trancheId?: string | null;
   };
 };
 
@@ -133,6 +172,10 @@ let view: "board" | "techtree" = "board";
 let filterText = "";
 let collapsed = new Set<string>(["deferred", "done"]);
 let filterCollapsed = new Set<string>();
+let activeTrancheId: string | null = null;
+let activeWaveKey: string | null = null;
+let boardGroupBy: "status" | "wave" = "status";
+let waveCollapsed = new Set<string>();
 let selectedId: string | null = null;
 let selectedDetail: BeadDetail | null = null;
 let detailLoading = false;
@@ -207,6 +250,12 @@ function applyPayload(
     }
     if (Array.isArray(data.prefs.collapsed)) {
       collapsed = new Set(data.prefs.collapsed);
+    }
+    if (data.prefs.groupBy === "status" || data.prefs.groupBy === "wave") {
+      boardGroupBy = data.prefs.groupBy;
+    }
+    if (data.prefs.trancheId !== undefined && activeTrancheId === null) {
+      activeTrancheId = data.prefs.trancheId ?? null;
     }
   }
 
@@ -293,13 +342,18 @@ const autoRefresher = createAutoRefresher({
 async function persistPrefs() {
   if (!board?.project) return;
   try {
+    const argumentsObj: Record<string, unknown> = {
+      project: board.project,
+      view,
+      collapsed: [...collapsed],
+      groupBy: boardGroupBy,
+    };
+    if (activeTrancheId !== null) {
+      argumentsObj.trancheId = activeTrancheId;
+    }
     await app.callServerTool({
       name: "beads_board_save_prefs",
-      arguments: {
-        project: board.project,
-        view,
-        collapsed: [...collapsed],
-      },
+      arguments: argumentsObj,
     });
   } catch {
     // non-fatal
@@ -329,6 +383,9 @@ async function refreshBoard(projectOverride?: string) {
           selectedDetail = null;
           pinnedEpicId = null;
           filterCollapsed.clear();
+          activeTrancheId = null;
+          activeWaveKey = null;
+          waveCollapsed.clear();
         }
         applyPayload(sc);
         autoRefresher.markRefreshed();
@@ -447,17 +504,46 @@ async function openWorkspaceFile(uri: string, rel: string) {
   }
 }
 
-function matchesFilter(b: BeadSummary, q: string): boolean {
+function resolveActiveTranche(): IterationPlan | null {
+  const plans = board?.iterations;
+  if (!plans?.length) return null;
+  if (activeTrancheId === "all") return null;
+  if (activeTrancheId) {
+    const matched = plans.find((p) => p.id === activeTrancheId);
+    if (matched) return matched;
+  }
+  return plans.find((p) => !p.isComplete) || null;
+}
+
+function getTrancheWaveMap(plan: IterationPlan | null): Map<string, IterationWave> {
+  const map = new Map<string, IterationWave>();
+  if (!plan) return map;
+  for (const w of plan.waves) {
+    for (const id of w.beadIds) {
+      if (!map.has(id)) map.set(id, w);
+    }
+  }
+  return map;
+}
+
+function matchesFilter(
+  b: BeadSummary,
+  q: string,
+  wave: IterationWave | null = null,
+): boolean {
   if (!q) return true;
   const hay = [
     b.id,
     b.title,
     b.parent || "",
+    ...(b.labels || []),
     b.effort || "",
     b.safety || "",
     b.track || "",
+    b.campaign || "",
     b.prNumber ? `pr:${b.prNumber} #${b.prNumber}` : "",
     b.assignee || "",
+    wave ? `wave:${wave.key} wave:${wave.shortLabel} ${wave.shortLabel} ${wave.label}` : "",
   ]
     .join(" ")
     .toLowerCase();
@@ -468,10 +554,34 @@ function matchesFilter(b: BeadSummary, q: string): boolean {
     .every((tok) => hay.includes(tok));
 }
 
-function renderBeadRow(b: BeadSummary): string {
+const STATUS_BADGE_LABELS: Record<string, { label: string; tone: string }> = {
+  wip: { label: "in process", tone: "wip" },
+  next: { label: "up next", tone: "next" },
+  dlv: { label: "delivered", tone: "dlv" },
+  blocked: { label: "blocked", tone: "blocked" },
+  deferred: { label: "deferred", tone: "deferred" },
+  done: { label: "done", tone: "done" },
+};
+
+function renderBeadRow(
+  b: BeadSummary,
+  opts: {
+    wave?: IterationWave | null;
+    statusSecKey?: string | null;
+  } = {},
+): string {
   const isSelected = selectedId === b.id;
   const isAttached = attachedId === b.id;
   const badges: string[] = [];
+  if (opts.statusSecKey && STATUS_BADGE_LABELS[opts.statusSecKey]) {
+    const st = STATUS_BADGE_LABELS[opts.statusSecKey];
+    badges.push(`<span class="pill status-${st.tone}">${st.label}</span>`);
+  }
+  if (opts.wave) {
+    badges.push(
+      `<span class="pill wave-pill" title="${esc(opts.wave.label)}">${esc(opts.wave.shortLabel)}</span>`,
+    );
+  }
   badges.push(`<span class="pill prio-p${b.priority}">P${b.priority}</span>`);
   if (b.effort) badges.push(`<span class="pill">${esc(b.effort)}</span>`);
   if (b.safety) {
@@ -518,22 +628,112 @@ function renderBeadRow(b: BeadSummary): string {
   `;
 }
 
+function renderWaveGroupedBoard(plan: IterationPlan, q: string): string {
+  const byId = new Map<string, { bead: BeadSummary; secKey: string }>();
+  for (const sec of SECTIONS) {
+    for (const item of board!.sections![sec.key] || []) {
+      byId.set(item.id, { bead: item, secKey: sec.key });
+    }
+  }
+
+  const wavesToRender = activeWaveKey
+    ? plan.waves.filter((w) => w.key === activeWaveKey)
+    : plan.waves;
+
+  const htmlParts: string[] = [];
+  for (const w of wavesToRender) {
+    const waveEntries = w.beadIds
+      .map((id) => byId.get(id))
+      .filter((entry): entry is { bead: BeadSummary; secKey: string } =>
+        Boolean(entry),
+      );
+    const matched = q
+      ? waveEntries.filter((entry) => matchesFilter(entry.bead, q, w))
+      : waveEntries;
+    if (q && matched.length === 0) continue;
+
+    const isDone = w.total > 0 && w.closed === w.total;
+    const tone = isDone ? "success" : w.wip > 0 ? "warning" : w.delivered > 0 ? "accent" : "info";
+    const isCollapsed = waveCollapsed.has(w.key);
+    const countLabel = q ? `${matched.length}/${w.total}` : `${w.closed}/${w.total}`;
+
+    htmlParts.push(`
+      <section class="board-section">
+        <button class="section-header tone-${tone}" data-toggle-wave="${esc(w.key)}">
+          <span class="chev">${isCollapsed ? "▸" : "▾"}</span>
+          <span class="section-label">${esc(w.label)}</span>
+          <span class="section-count">${countLabel}</span>
+        </button>
+        ${
+          isCollapsed
+            ? ""
+            : matched.length === 0
+              ? `<div class="empty-row">No beads in current sections</div>`
+              : `<div class="section-list">${matched
+                  .map((entry) =>
+                    renderBeadRow(entry.bead, { statusSecKey: entry.secKey }),
+                  )
+                  .join("")}</div>`
+        }
+      </section>
+    `);
+  }
+
+  if (htmlParts.length === 0) {
+    return `<div class="empty-state">No matching beads in ${esc(plan.title)}.</div>`;
+  }
+  return htmlParts.join("");
+}
+
 function renderBoardView(): string {
   if (!board?.sections) return "";
   const q = filterText.trim();
-  return SECTIONS.map((sec) => {
+  const plan = resolveActiveTranche();
+
+  if (plan && boardGroupBy === "wave") {
+    return renderWaveGroupedBoard(plan, q);
+  }
+
+  const waveMap = getTrancheWaveMap(plan);
+  if (plan && activeWaveKey && !plan.waves.some((w) => w.key === activeWaveKey)) {
+    activeWaveKey = null;
+  }
+
+  let renderedCount = 0;
+  const sectionsHtml = SECTIONS.map((sec) => {
     const allItems = board!.sections![sec.key] || [];
-    const items = q ? allItems.filter((b) => matchesFilter(b, q)) : allItems;
-    const isCollapsed = q ? filterCollapsed.has(sec.key) : collapsed.has(sec.key);
+    const items =
+      q || plan
+        ? allItems.filter((b) => {
+            const w = waveMap.get(b.id) ?? null;
+            if (plan) {
+              if (!w) return false;
+              if (activeWaveKey && w.key !== activeWaveKey) return false;
+            }
+            return matchesFilter(b, q, w);
+          })
+        : allItems;
+
+    if (plan && items.length === 0) return "";
+    renderedCount += items.length;
+
+    const isFiltered = Boolean(q || plan);
+    const isCollapsed = isFiltered
+      ? filterCollapsed.has(sec.key)
+      : collapsed.has(sec.key);
     const totalCount =
       sec.key === "done" && board!.counts ? board!.counts.done : allItems.length;
-    const countLabel = q ? `${items.length}/${totalCount}` : `${totalCount}`;
+    const countLabel = plan
+      ? `${items.length}`
+      : q
+        ? `${items.length}/${totalCount}`
+        : `${totalCount}`;
     const visibleItems =
-      sec.key === "done" && !q && items.length > UNFILTERED_DONE_RENDER_LIMIT
+      sec.key === "done" && !isFiltered && items.length > UNFILTERED_DONE_RENDER_LIMIT
         ? items.slice(0, UNFILTERED_DONE_RENDER_LIMIT)
         : items;
     const truncatedNotice =
-      sec.key === "done" && !q && totalCount > visibleItems.length
+      sec.key === "done" && !isFiltered && totalCount > visibleItems.length
         ? `<div class="empty-row">Showing latest ${visibleItems.length} of ${totalCount} closed beads · type to filter all ${allItems.length}</div>`
         : sec.key === "done" && q && items.length === 0 && allItems.length < totalCount
           ? `<div class="empty-row">No matching beads in latest ${allItems.length} of ${totalCount} closed</div>`
@@ -550,11 +750,25 @@ function renderBoardView(): string {
             ? ""
             : items.length === 0
               ? truncatedNotice || `<div class="empty-row">${q ? "No matching beads" : "Empty"}</div>`
-              : `<div class="section-list">${visibleItems.map(renderBeadRow).join("")}${truncatedNotice}</div>`
+              : `<div class="section-list">${visibleItems
+                  .map((b) =>
+                    renderBeadRow(b, {
+                      wave: plan ? (waveMap.get(b.id) ?? null) : null,
+                    }),
+                  )
+                  .join("")}${truncatedNotice}</div>`
         }
       </section>
     `;
   }).join("");
+
+  if (plan && renderedCount === 0) {
+    const scopeLabel = activeWaveKey
+      ? `Wave ${activeWaveKey} of ${plan.title}`
+      : plan.title;
+    return `<div class="empty-state">No matching beads in ${esc(scopeLabel)}.</div>`;
+  }
+  return sectionsHtml;
 }
 
 function formatEpicStateLabel(state: EpicNode["state"]): string {
@@ -1118,6 +1332,60 @@ function render() {
     )
     .join("");
 
+  const activePlan = view === "board" && board.ok ? resolveActiveTranche() : null;
+  const trancheOptions = (board.iterations || [])
+    .map((p) => {
+      const prefix = p.isComplete ? "✓" : "●";
+      const datePart = p.date ? `${p.date} · ` : "";
+      const selected = activePlan?.id === p.id ? "selected" : "";
+      return `<option value="${esc(p.id)}" ${selected}>${prefix} ${esc(datePart)}${esc(p.title)} (${p.closed}/${p.total})</option>`;
+    })
+    .join("");
+
+  const trancheBarHtml =
+    view === "board" && board.ok && (board.iterations?.length ?? 0) > 0
+      ? `
+      <div class="topbar-row">
+        <select class="tranche-select" id="tranche-select" title="Filter by iteration tranche">
+          <option value="all" ${!activePlan ? "selected" : ""}>All beads</option>
+          ${trancheOptions}
+        </select>
+        ${
+          activePlan
+            ? `
+            <div class="segmented compact" title="Group tranche beads">
+              <button class="seg-btn ${boardGroupBy === "status" ? "active" : ""}" data-group-by="status">Status</button>
+              <button class="seg-btn ${boardGroupBy === "wave" ? "active" : ""}" data-group-by="wave">Wave</button>
+            </div>
+            <button class="icon-btn" data-open-file-uri="${esc(activePlan.fileUri)}" data-open-file-rel="${esc(activePlan.filePath)}" title="Open ${esc(activePlan.filePath)}">Plan</button>
+            <button class="icon-btn" id="clear-tranche" title="Show all beads">✕</button>
+          `
+            : ""
+        }
+      </div>
+      ${
+        activePlan && activePlan.waves.length > 0
+          ? `<div class="wave-bar">
+              <button class="wave-chip ${!activeWaveKey ? "active" : ""}" data-wave-key="">All (${activePlan.total})</button>
+              ${activePlan.waves
+                .map((w) => {
+                  const isActive = activeWaveKey === w.key;
+                  const isDone = w.total > 0 && w.closed === w.total;
+                  const hint =
+                    w.delivered > 0 && !isDone
+                      ? ` · ${w.delivered} dlv`
+                      : w.wip > 0
+                        ? ` · ${w.wip} wip`
+                        : "";
+                  return `<button class="wave-chip ${isActive ? "active" : ""} ${isDone ? "done" : ""}" data-wave-key="${esc(w.key)}" title="${esc(w.label)}">${esc(w.shortLabel)} ${w.closed}/${w.total}${hint}</button>`;
+                })
+                .join("")}
+            </div>`
+          : ""
+      }
+    `
+      : "";
+
   const headerHtml = `
     <header class="topbar">
       <div class="topbar-row">
@@ -1131,13 +1399,14 @@ function render() {
         <button class="icon-btn" id="refresh-btn" title="${esc(formatRefreshTooltip(board.refreshedAt))}" ${busy ? "disabled" : ""}>${busy ? "…" : "↻"}</button>
       </div>
       <div class="topbar-row">
-        <input class="search-input" id="filter-input" type="search" placeholder="Filter by id, title, epic, effort, safety…" value="${esc(filterText)}" />
+        <input class="search-input" id="filter-input" type="search" placeholder="Filter by id, title, epic, label, effort, safety…" value="${esc(filterText)}" />
         ${
           filterText
             ? `<button class="icon-btn" id="clear-filter" title="Clear filter">✕</button>`
             : ""
         }
       </div>
+      ${trancheBarHtml}
     </header>
   `;
 
@@ -1198,10 +1467,59 @@ function render() {
     });
   });
 
+  const trancheEl = document.getElementById("tranche-select") as HTMLSelectElement | null;
+  trancheEl?.addEventListener("change", () => {
+    activeTrancheId = trancheEl.value || "all";
+    activeWaveKey = null;
+    filterCollapsed.clear();
+    waveCollapsed.clear();
+    void persistPrefs();
+    render();
+  });
+
+  document.getElementById("clear-tranche")?.addEventListener("click", () => {
+    activeTrancheId = "all";
+    activeWaveKey = null;
+    filterCollapsed.clear();
+    waveCollapsed.clear();
+    void persistPrefs();
+    render();
+  });
+
+  rootEl.querySelectorAll<HTMLElement>("[data-group-by]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.groupBy as "status" | "wave";
+      if (next !== boardGroupBy) {
+        boardGroupBy = next;
+        void persistPrefs();
+        render();
+      }
+    });
+  });
+
+  rootEl.querySelectorAll<HTMLElement>("[data-wave-key]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.waveKey || "";
+      activeWaveKey = key && activeWaveKey !== key ? key : null;
+      filterCollapsed.clear();
+      waveCollapsed.clear();
+      render();
+    });
+  });
+
+  rootEl.querySelectorAll<HTMLElement>("[data-toggle-wave]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.toggleWave!;
+      if (waveCollapsed.has(key)) waveCollapsed.delete(key);
+      else waveCollapsed.add(key);
+      render();
+    });
+  });
+
   rootEl.querySelectorAll<HTMLElement>("[data-toggle-section]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const key = btn.dataset.toggleSection!;
-      if (filterText.trim()) {
+      if (filterText.trim() || resolveActiveTranche()) {
         if (filterCollapsed.has(key)) filterCollapsed.delete(key);
         else filterCollapsed.add(key);
       } else {
@@ -1231,6 +1549,8 @@ function render() {
   rootEl.querySelectorAll<HTMLElement>("[data-filter-epic]").forEach((card) => {
     card.addEventListener("click", () => {
       filterText = card.dataset.filterEpic!;
+      activeTrancheId = "all";
+      activeWaveKey = null;
       filterCollapsed.clear();
       view = "board";
       void persistPrefs();

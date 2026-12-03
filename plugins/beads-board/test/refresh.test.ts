@@ -170,3 +170,9 @@ test("shouldApplyBoardUpdate preserves healthy board on transient errors", () =>
   // Recovery from error state applies healthy snapshot
   assert.equal(shouldApplyBoardUpdate(errSame, healthy, { isBackground: true }), true);
 });
+
+test("boardFingerprint detects changes to iteration plans", () => {
+  const a = makeBoard({ iterations: [{ id: "2026-12-03-a", closed: 0, total: 5 }] });
+  const b = makeBoard({ iterations: [{ id: "2026-12-03-a", closed: 1, total: 5 }] });
+  assert.notEqual(boardFingerprint(a), boardFingerprint(b));
+});

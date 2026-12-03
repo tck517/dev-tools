@@ -127,3 +127,26 @@ test("parseBdJsonOutput sanitizes stray control characters in bead text", () => 
   assert.equal(parseBdJsonOutput("not json"), null);
   assert.equal(parseBdJsonOutput(""), null);
 });
+
+test("buildSnapshotFromRaw preserves labels and campaign on BeadSummary and includes iterations", () => {
+  const raw = [
+    {
+      id: "bb-1",
+      title: "Guard fix",
+      status: "open",
+      issue_type: "task",
+      priority: 2,
+      labels: ["effort:S", "safety:hot", "needs:record", "campaign:q4-exit"],
+    },
+  ];
+  const snap = buildSnapshotFromRaw(raw, { projectPath: "/tmp/example" });
+  assert.equal(snap.sections.next.length, 1);
+  assert.deepEqual(snap.sections.next[0].labels, [
+    "effort:S",
+    "safety:hot",
+    "needs:record",
+    "campaign:q4-exit",
+  ]);
+  assert.equal(snap.sections.next[0].campaign, "q4-exit");
+  assert.deepEqual(snap.iterations, []);
+});
