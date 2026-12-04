@@ -12,6 +12,7 @@ export type FingerprintableBoard = {
   counts?: Record<string, number>;
   sections?: Record<string, unknown[]>;
   techTree?: unknown;
+  iterations?: unknown;
 };
 
 /**
@@ -29,6 +30,7 @@ export function boardFingerprint(
     counts: board.counts ?? null,
     sections: board.sections ?? null,
     techTree: board.techTree ?? null,
+    iterations: board.iterations ?? null,
   });
 }
 

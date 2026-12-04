@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { loadIterations } from "./iterations.mjs";
 
 const EXEC_ENV = {
   ...process.env,
@@ -391,6 +392,7 @@ export function buildSnapshotFromRaw(
     repoUrl = null,
     doneLimit = DEFAULT_DONE_LIMIT,
     maxDoneBytes = DEFAULT_MAX_DONE_BYTES,
+    iterations,
   },
 ) {
   const abs = resolve(projectPath);
@@ -435,6 +437,7 @@ export function buildSnapshotFromRaw(
     issueType: b.issueType,
     parent: b.parent,
     assignee: b.assignee,
+    labels: b.labels,
     effort: b.effort,
     safety: b.safety,
     verdict: b.verdict,
@@ -442,6 +445,7 @@ export function buildSnapshotFromRaw(
     prUrl: b.prNumber && repoUrl ? `${repoUrl}/pull/${b.prNumber}` : null,
     commits: b.commits.slice(0, 3),
     track: b.track,
+    campaign: b.campaign,
     rework: b.rework,
     humanOps: b.humanOps,
     waits: b.waits,
@@ -499,6 +503,8 @@ export function buildSnapshotFromRaw(
   }
 
   const techTree = buildEpicTree(normalized);
+  const resolvedIterations =
+    iterations !== undefined ? iterations : loadIterations(abs, withWaits);
 
   const home = homedir();
   return {
@@ -519,6 +525,7 @@ export function buildSnapshotFromRaw(
     },
     sections: { wip, next, dlv, blocked, deferred, done },
     techTree,
+    iterations: resolvedIterations,
   };
 }
 

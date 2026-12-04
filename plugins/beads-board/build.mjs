@@ -52,7 +52,8 @@ html, body, #root {
   align-items: center;
   gap: 6px;
 }
-.project-select {
+.project-select,
+.tranche-select {
   flex: 1;
   min-width: 0;
   padding: 5px 8px;
@@ -62,6 +63,7 @@ html, body, #root {
   color: var(--color-text-primary, #e6e8ee);
   font-size: 12px;
 }
+.tranche-select { font-size: 11.5px; }
 .search-input {
   flex: 1;
   padding: 5px 8px;
@@ -88,6 +90,38 @@ html, body, #root {
 }
 .seg-btn.active {
   background: var(--color-background-info, rgba(56,189,248,0.2));
+  color: var(--color-text-primary, #fff);
+  font-weight: 600;
+}
+.segmented.compact .seg-btn {
+  padding: 3px 7px;
+  font-size: 11px;
+}
+.wave-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.wave-chip {
+  border: 1px solid var(--color-border-primary, rgba(128,128,128,0.3));
+  background: var(--color-background-primary, transparent);
+  color: var(--color-text-secondary, #9aa1b2);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.wave-chip:hover {
+  border-color: var(--color-border-info, rgba(56,189,248,0.5));
+  color: var(--color-text-primary, #e6e8ee);
+}
+.wave-chip.done {
+  color: var(--color-text-success, #34d399);
+}
+.wave-chip.active {
+  background: var(--color-background-info, rgba(56,189,248,0.2));
+  border-color: var(--color-border-info, rgba(56,189,248,0.55));
   color: var(--color-text-primary, #fff);
   font-weight: 600;
 }
@@ -202,6 +236,40 @@ html, body, #root {
 .pill.safety-flagged, .pill.epic-ref {
   background: var(--color-background-info, rgba(56,189,248,0.15));
   color: var(--color-text-info, #38bdf8);
+}
+.pill.wave-pill {
+  background: rgba(167,139,250,0.16);
+  color: #a78bfa;
+  font-weight: 600;
+}
+.pill.status-wip {
+  background: var(--color-background-warning, rgba(245,158,11,0.18));
+  color: var(--color-text-warning, #f59e0b);
+  font-weight: 600;
+}
+.pill.status-next {
+  background: var(--color-background-info, rgba(56,189,248,0.15));
+  color: var(--color-text-info, #38bdf8);
+  font-weight: 600;
+}
+.pill.status-dlv {
+  background: rgba(167,139,250,0.16);
+  color: #a78bfa;
+  font-weight: 600;
+}
+.pill.status-blocked {
+  background: var(--color-background-danger, rgba(248,113,113,0.18));
+  color: var(--color-text-danger, #f87171);
+  font-weight: 600;
+}
+.pill.status-deferred {
+  background: var(--color-background-tertiary, rgba(128,128,128,0.16));
+  color: var(--color-text-secondary, #9aa1b2);
+}
+.pill.status-done {
+  background: var(--color-background-success, rgba(52,211,153,0.16));
+  color: var(--color-text-success, #34d399);
+  font-weight: 600;
 }
 .pill.attached {
   background: #6d28d9;
